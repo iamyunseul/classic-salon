@@ -1,0 +1,69 @@
+{
+  "1342": {
+    "url": "https://raw.githubusercontent.com/GITenberg/Pride-and-Prejudice_1342/master/1342-0.txt",
+    "repository": "https://github.com/GITenberg/Pride-and-Prejudice_1342",
+    "format": "text/plain"
+  },
+  "11": {
+    "url": "https://raw.githubusercontent.com/GITenberg/Alice-s-Adventures-in-Wonderland_11/master/11-0.txt",
+    "repository": "https://github.com/GITenberg/Alice-s-Adventures-in-Wonderland_11",
+    "format": "text/plain"
+  },
+  "98": {
+    "url": "https://raw.githubusercontent.com/GITenberg/A-Tale-of-Two-Cities_98/master/98-0.txt",
+    "repository": "https://github.com/GITenberg/A-Tale-of-Two-Cities_98",
+    "format": "text/plain"
+  },
+  "1661": {
+    "url": "https://raw.githubusercontent.com/GITenberg/The-Adventures-of-Sherlock-Holmes_1661/master/1661.txt",
+    "repository": "https://github.com/GITenberg/The-Adventures-of-Sherlock-Holmes_1661",
+    "format": "text/plain"
+  },
+  "2701": {
+    "url": "https://raw.githubusercontent.com/GITenberg/Moby-Dick--Or-The-Whale_2701/master/2701-0.txt",
+    "repository": "https://github.com/GITenberg/Moby-Dick--Or-The-Whale_2701",
+    "format": "text/plain"
+  },
+  "84": {
+    "url": "https://raw.githubusercontent.com/GITenberg/Frankenstein_84/master/84-0.txt",
+    "repository": "https://github.com/GITenberg/Frankenstein_84",
+    "format": "text/plain"
+  },
+  "2554": {
+    "url": "https://raw.githubusercontent.com/GITenberg/Crime-and-Punishment_2554/master/2554-0.txt",
+    "repository": "https://github.com/GITenberg/Crime-and-Punishment_2554",
+    "format": "text/plain"
+  },
+  "100": {
+    "url": "https://raw.githubusercontent.com/GITenberg/The-Complete-Works-of-William-Shakespeare_100/master/100-0.txt",
+    "repository": "https://github.com/GITenberg/The-Complete-Works-of-William-Shakespeare_100",
+    "format": "text/plain"
+  },
+  "145": {
+    "url": "https://raw.githubusercontent.com/GITenberg/Middlemarch_145/master/145.txt",
+    "repository": "https://github.com/GITenberg/Middlemarch_145",
+    "format": "text/plain"
+  },
+  "43": {
+    "url": "https://raw.githubusercontent.com/GITenberg/The-Strange-Case-of-Dr.-Jekyll-and-Mr.-Hyde_43/master/43-0.txt",
+    "repository": "https://github.com/GITenberg/The-Strange-Case-of-Dr.-Jekyll-and-Mr.-Hyde_43",
+    "format": "text/plain"
+  },
+  "1513": {
+    "url": "https://raw.githubusercontent.com/GITenberg/Romeo-and-Juliet_1513/master/1513-0.txt",
+    "repository": "https://github.com/GITenberg/Romeo-and-Juliet_1513",
+    "format": "text/plain"
+  },
+  "64317": {
+    "url": "https://standardebooks.org/ebooks/f-scott-fitzgerald/the-great-gatsby/text/single-page",
+    "repository": "https://github.com/standardebooks/f-scott-fitzgerald_the-great-gatsby",
+    "format": "text/html",
+    "edition": "Standard Ebooks"
+  },
+  "67979": {
+    "url": "https://standardebooks.org/ebooks/l-m-montgomery/the-blue-castle/text/single-page",
+    "repository": "https://github.com/standardebooks/l-m-montgomery_the-blue-castle",
+    "format": "text/html",
+    "edition": "Standard Ebooks"
+  }
+}

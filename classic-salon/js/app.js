@@ -188,8 +188,8 @@
   }
 
   function person(id) {
-    if (id === "me") return { name: user.nickname || "나", color: "#e85d45" };
-    return S.people[id] || { name: "독자", color: "#8d8494" };
+    if (id === "me") return { id: "me", name: user.nickname || "나", color: "#e85d45" };
+    return { ...(S.people[id] || { name: "독자", color: "#8d8494" }), id };
   }
 
   function unread() {
@@ -211,6 +211,7 @@
     if (a === "clubs" || a === "club") return { name: "columns" };
     if (a === "columns" && b === "new") return { name: "newcolumn" };
     if (a === "columns") return { name: "columns" };
+    if (a === "profile" && b) return { name: "profile", id: b };
     if (a === "me") return { name: "me" };
     if (a === "alerts") return { name: "alerts" };
     if (a === "check") return { name: "check" };
@@ -273,12 +274,8 @@
   }
 
   function cover(item, variant) {
-    const title = variant === "shelf" ? shelfTitle(item.title) : esc(item.title);
-    const foot = item.cover || variant === "thumb" || variant === "banner" ? "" : `<div class="cover-foot"><b>${title}</b><span>${esc(item.author)}</span></div>`;
-    const picture = item.cover
-      ? `<img src="${esc(item.cover)}" alt="">`
-      : `<svg viewBox="0 0 160 200" preserveAspectRatio="xMidYMid slice" aria-hidden="true">${art(item.id)}</svg>`;
-    return `<div class="cover ${variant}" style="--a:${item.c1};--b:${item.c2};--fg:${item.fg}">${picture}${foot}</div>`;
+    const picture = `<img src="${esc(bookCoverUrl(item.id, item.titleEn || item.title, item.authorEn || item.author))}" alt="">`;
+    return `<div class="cover ${variant}" style="--a:#243056;--b:#101828;--fg:#fff">${picture}</div>`;
   }
 
   function stars(rating) {
@@ -422,7 +419,7 @@
   }
 
   function gutendexShelfButton(item) {
-    const picture = item.cover ? `<img src="${esc(item.cover)}" alt="">` : "";
+    const picture = item.cover ? `<img src="${esc(bookCoverUrl(item.id, item.title, item.author, item.cover))}" alt="">` : "";
     const foot = item.cover ? "" : `<div class="cover-foot"><b>${esc(item.title)}</b><span>${esc(item.author)}</span></div>`;
     return `<button type="button" class="shelf-book" data-go="#/gutenberg/${item.id}" data-find="${esc(`${item.title} ${item.author}`)}" aria-label="${esc(item.title)}, ${esc(item.author)}"><div class="cover shelf" style="--a:#243056;--b:#101828;--fg:#fff">${picture}${foot}</div></button>`;
   }
@@ -499,7 +496,8 @@
   }
 
   function bannerCover(gid) {
-    const src = gutendexBook(gid)?.cover || `https://www.gutenberg.org/cache/epub/${gid}/pg${gid}.cover.medium.jpg`;
+    const item = gutendexBook(gid);
+    const src = bookCoverUrl(gid, item?.title || "", item?.author || "");
     return `<div class="cover banner-book"><img src="${esc(src)}" alt=""></div>`;
   }
 
@@ -508,7 +506,7 @@
       ["#/check", "출석체크"],
       ["#/quest", "퀘스트"],
       ["#/words", "단어학습"],
-      ["#/challenge", "번역도전"]
+      ["#/challenge", "인용문장"]
     ];
     return `<nav class="home-tabs" aria-label="학습">${tabs.map(([href, label]) => `<button type="button" data-go="${href}">${label}</button>`).join("")}</nav>`;
   }
@@ -519,47 +517,101 @@
     return `${date.getFullYear()}-${month}-${day}`;
   }
 
-  function attendanceDays() {
-    const now = new Date();
-    const weekday = now.getDay();
-    const monday = new Date(now);
-    monday.setHours(0, 0, 0, 0);
-    monday.setDate(now.getDate() + (weekday === 0 ? -6 : 1 - weekday));
-    const labels = ["월", "화", "수", "목", "금", "토", "일"];
-    const done = new Set(Array.isArray(user.attendance) ? user.attendance : []);
+  function attendanceStats(dates, now = new Date()) {
     const today = dateKey(now);
-    return labels.map((label, index) => {
-      const date = new Date(monday);
-      date.setDate(monday.getDate() + index);
-      const key = dateKey(date);
-      return { label, key, today: key === today, on: done.has(key) };
+    const ordinal = (key) => Date.parse(`${key}T00:00:00Z`) / 86400000;
+    const keys = [...new Set(Array.isArray(dates) ? dates : [])].filter((key) => {
+      if (typeof key !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(key) || key > today) return false;
+      const stamp = ordinal(key);
+      return Number.isFinite(stamp) && new Date(stamp * 86400000).toISOString().slice(0, 10) === key;
+    }).sort();
+    let run = 0;
+    let earned = 0;
+    let previous = null;
+    keys.forEach((key) => {
+      const day = ordinal(key);
+      run = previous !== null && day === previous + 1 ? run + 1 : 1;
+      if (run % 7 === 0) earned++;
+      previous = day;
     });
+    const checked = keys.includes(today);
+    const streak = previous !== null && previous >= ordinal(today) - 1 ? run : 0;
+    const progress = checked && streak % 7 === 0 ? 7 : streak % 7;
+    return { level: 1 + earned, streak, progress, checked, nextDay: progress + 1 };
+  }
+
+  function checkIn(now = new Date()) {
+    const before = attendanceStats(user.attendance, now);
+    if (before.checked) return false;
+    if (!Array.isArray(user.attendance)) user.attendance = [];
+    user.attendance.push(dateKey(now));
+    const after = attendanceStats(user.attendance, now);
+    user.level = after.level;
+    save();
+    return { ...after, leveledUp: after.level > before.level };
   }
 
   function viewCheck() {
-    const days = attendanceDays();
-    const today = days.find((day) => day.today);
+    const attendance = attendanceStats(user.attendance);
+    const positions = [[1, 1], [2, 1], [3, 1], [3, 2], [2, 2], [1, 2], [1, 3]];
     return `<header class="bar"><button type="button" class="icon-btn" data-action="back" aria-label="뒤로">${icon("back")}</button><h1>출석체크</h1></header>
-      <div class="scroll"><div class="page">
-        <p class="subhead">이번 주 살롱에 들른 날</p>
-        <div class="week" aria-label="이번 주">${days.map((day) => `<span class="${day.on ? "on" : ""} ${day.today ? "today" : ""}">${day.label}</span>`).join("")}</div>
-        <button type="button" class="btn block" data-action="check-in" ${today?.on ? "disabled" : ""}>${today?.on ? "오늘 출석했어요" : "오늘 출석하기"}</button>
+      <div class="scroll"><div class="page attendance-page">
+        <div class="attendance-level"><span>나의 독서 레벨</span><b>Lv. ${attendance.level}</b></div>
+        <h2>매일 살롱에 들러요.<br>7일 연속이면 레벨 업!</h2>
+        <p class="attendance-intro">작은 출석이 쌓여 독서 습관이 돼요.</p>
+        <div class="attendance-board" aria-label="7일 연속 출석 현황">
+          <svg class="attendance-path" viewBox="0 0 300 318" preserveAspectRatio="none" aria-hidden="true"><path d="M50 45 H250 Q290 45 290 100 Q290 155 250 155 H50 V265" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          ${positions.map(([column, row], index) => {
+            const day = index + 1;
+            const done = day <= attendance.progress;
+            const active = !attendance.checked && day === attendance.nextDay;
+            return `<div class="attendance-step ${done ? "done" : ""} ${active ? "active" : ""}" style="grid-column:${column};grid-row:${row}"><button type="button" class="attendance-stamp" data-action="check-in" ${active ? "" : "disabled"} aria-label="${day}일차 ${done ? "출석 완료" : active ? "오늘 출석하기" : "출석 예정"}">${done ? `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>` : icon(day === 7 ? "book" : "heart")}${day === 7 ? `<span class="attendance-reward">LEVEL UP</span>` : ""}</button><span>${active ? "오늘 · " : ""}${day}일차</span></div>`;
+          }).join("")}
+          <div class="attendance-goal"><span>7일 연속 달성 보상</span><b>Lv. ${attendance.checked && attendance.progress === 7 ? attendance.level : attendance.level + 1}</b></div>
+        </div>
+        <div class="attendance-summary" aria-live="polite">${attendance.checked && attendance.progress === 7 ? `<b>7일 연속 출석 달성! Lv. ${attendance.level}로 레벨 업했어요.</b><span>내일부터 새로운 7일을 시작해요.</span>` : `<b>${attendance.streak ? `${attendance.streak}일 연속 출석 중` : "오늘부터 첫 출석을 시작해요"}</b><span>${attendance.checked ? "오늘도 출석 완료! 내일 또 만나요." : `이번 7일 도전의 ${attendance.nextDay}일차를 채워 보세요.`}</span>`}</div>
+        <button type="button" class="btn block attendance-submit" data-action="check-in" ${attendance.checked ? "disabled" : ""}>${attendance.checked ? "오늘 출석 완료" : "출석하기"}</button>
       </div></div>`;
   }
 
   function viewQuest() {
-    const saved = latestSaved();
-    const passage = saved?.found;
-    const quests = [
-      ["오늘 한 장면 읽기", "서재의 원서", "#/library"],
-      ["단어 하나 익히기", saved?.word ? `${saved.word.raw} · ${saved.word.ko}` : "저장한 문장의 단어", "#/words"],
-      ["문장 하나 번역하기", passage ? passage.book.titleEn : "번역 도전", passage ? gutenbergHref(passage.book.id, true) : "#/challenge"]
-    ];
+    const today = dateKey(new Date());
+    const month = state.questMonth || today.slice(0, 7);
+    const [year, monthNumber] = month.split("-").map(Number);
+    const first = new Date(year, monthNumber - 1, 1);
+    const offset = (first.getDay() + 6) % 7;
+    const count = new Date(year, monthNumber, 0).getDate();
+    const selected = state.questDate || today;
+    const history = user.readingHistory || {};
+    const daysRead = Object.keys(history).filter((key) => key.startsWith(month) && history[key].length).length;
+    const cells = Array.from({ length: Math.ceil((offset + count) / 7) * 7 }, (_, index) => {
+      const day = index - offset + 1;
+      if (day < 1 || day > count) return `<div class="reading-calendar-day blank" aria-hidden="true"></div>`;
+      const key = `${month}-${String(day).padStart(2, "0")}`;
+      const books = history[key] || [];
+      const item = books[0];
+      return `<button type="button" class="reading-calendar-day ${key === today ? "is-today" : ""} ${key === selected ? "selected" : ""}" data-action="calendar-day" data-date="${key}" aria-label="${monthNumber}월 ${day}일, 읽은 책 ${books.length}권" aria-pressed="${key === selected}"><span class="calendar-date">${day}</span>${item ? `<span class="calendar-cover">${item.cover ? `<img src="${esc(bookCoverUrl(item.id, item.title, item.author, item.cover))}" alt="${esc(item.title)}" loading="lazy">` : `<span class="calendar-cover-fallback">${esc(item.title)}</span>`}</span>${books.length > 1 ? `<span class="calendar-more">+${books.length - 1}</span>` : ""}` : ""}</button>`;
+    }).join("");
+    const selectedBooks = history[selected] || [];
     return `<header class="bar"><button type="button" class="icon-btn" data-action="back" aria-label="뒤로">${icon("back")}</button><h1>퀘스트</h1></header>
-      <div class="scroll"><div class="page">
-        <p class="subhead">오늘 살롱에서 해볼 일</p>
-        ${quests.map(([title, meta, href]) => `<button type="button" class="list-card" data-go="${href}"><b>${esc(title)}</b><p class="by">${esc(meta)}</p></button>`).join("")}
+      <div class="scroll"><div class="page reading-calendar-page">
+        <h2 class="reading-calendar-title">독서 달력</h2>
+        <p class="reading-calendar-intro">${daysRead ? `이번 달에는 ${daysRead}일, 책과 함께했어요.` : "책을 읽으면 오늘의 달력에 표지가 남아요."}</p>
+        <div class="reading-calendar-toolbar"><h3>${year}. ${String(monthNumber).padStart(2, "0")}.</h3><div><button type="button" class="icon-btn" data-action="calendar-month" data-dir="-1" aria-label="이전 달">${icon("back")}</button><button type="button" class="icon-btn calendar-next" data-action="calendar-month" data-dir="1" aria-label="다음 달">${icon("back")}</button></div></div>
+        <div class="reading-calendar" aria-label="${year}년 ${monthNumber}월 독서 달력"><div class="reading-calendar-weekdays">${["월", "화", "수", "목", "금", "토", "일"].map((day) => `<span>${day}</span>`).join("")}</div><div class="reading-calendar-grid">${cells}</div></div>
+        <section class="calendar-detail" aria-label="선택한 날짜의 독서 기록"><h3>${Number(selected.slice(5, 7))}월 ${Number(selected.slice(8))}일의 독서</h3>${selectedBooks.length ? selectedBooks.map((item) => `<button type="button" class="calendar-book" data-go="#/gutenberg/${esc(item.id)}/read">${item.cover ? `<img src="${esc(bookCoverUrl(item.id, item.title, item.author, item.cover))}" alt="">` : ""}<span><b>${esc(item.title)}</b><span>${esc(item.author || "")}</span></span>${icon("back")}</button>`).join("") : `<p class="calendar-empty">아직 독서 기록이 없어요.</p><button type="button" class="btn block" data-go="#/library">읽을 책 고르기</button>`}</section>
       </div></div>`;
+  }
+
+  function recordReading(id) {
+    const item = gutendexBook(id);
+    if (!item || !user.ready) return;
+    const key = dateKey(new Date());
+    if (!user.readingHistory) user.readingHistory = {};
+    if (!user.readingHistory[key]) user.readingHistory[key] = [];
+    if (user.readingHistory[key].some((entry) => entry.id === item.id)) return;
+    user.readingHistory[key].push({ id: item.id, title: item.title, author: item.author, cover: item.cover });
+    save();
   }
 
   function glossesInSentence(sentence) {
@@ -577,46 +629,138 @@
     return list;
   }
 
+  function savedWordKey(word, bookId) {
+    return `${String(bookId || "")}:${normalize(word)}`;
+  }
+
   function viewWords() {
-    const saved = latestSaved();
-    const words = saved ? glossesInSentence(saved.sentence) : [];
-    const sid = saved?.found.passage.id || "";
+    const words = user.savedWords || [];
+    const books = [...new Map(words.map((word) => [word.bookId, word.bookTitle])).entries()];
+    const filter = state.wordFilter || "all";
     return `<header class="bar"><button type="button" class="icon-btn" data-action="back" aria-label="뒤로">${icon("back")}</button><h1>단어학습</h1></header>
-      <div class="scroll"><div class="page">
-        <p class="subhead">${saved ? `${esc(saved.found.book.title)}에서 골라 둔 단어` : "학습할 단어"}</p>
-        ${words.length ? words.map((word) => `<button type="button" class="list-card" data-action="define" data-word="${esc(word.raw)}" data-sid="${sid}"><b>${esc(word.raw)}</b><p class="by">${esc(word.pos)} · ${esc(word.ko)}</p></button>`).join("") : `<p class="empty">이 문장에서 골라 둔 단어가 없어요.</p>`}
-        ${saved ? `<button type="button" class="btn block" data-go="${gutenbergHref(saved.found.book.id, true)}">원서에서 보기</button>` : ""}
+      <div class="scroll"><div class="page vocabulary-page">
+        <div class="vocabulary-heading"><h2>단어장</h2><span>저장한 단어 ${words.length}개</span></div>
+        <label class="vocabulary-search">${icon("search")}<input id="word-search" type="search" placeholder="단어나 뜻 검색" aria-label="저장한 단어 검색" value="${esc(state.wordQuery || "")}"></label>
+        <div class="vocabulary-toolbar"><b>공부할 단어</b><select id="word-book" aria-label="책별 단어 보기"><option value="">모든 책</option>${books.map(([id, title]) => `<option value="${esc(id)}" ${state.wordBook === id ? "selected" : ""}>${esc(title || "출처 미지정")}</option>`).join("")}</select></div>
+        <div class="vocabulary-filters" aria-label="학습 상태 필터">${[["all", "전체"], ["study", "학습 중"], ["difficult", "어려워요"], ["mastered", "외웠어요"]].map(([value, label]) => `<button type="button" data-action="word-filter" data-value="${value}" aria-pressed="${filter === value}" class="${filter === value ? "on" : ""}">${label}</button>`).join("")}</div>
+        <div class="vocabulary-list">${words.map((word) => `<article class="vocabulary-card" data-vocab="${esc([word.word, word.meaning, word.bookTitle].join(" ").toLowerCase())}" data-book="${esc(word.bookId)}" data-status="${esc(word.status || "study")}">
+          <button type="button" class="vocabulary-definition" data-action="saved-word-open" data-id="${esc(word.id)}"><b lang="en">${esc(word.word)}</b><span>${esc(word.meaning || "뜻을 확인하려면 눌러 주세요")}</span></button>
+          <div class="vocabulary-footer"><span>${esc(word.bookTitle || "출처 미지정")}</span></div>
+        </article>`).join("")}</div>
+        <div id="vocabulary-empty" class="vocabulary-empty" ${words.length ? "hidden" : ""}><p>${words.length ? "조건에 맞는 단어가 없어요." : "아직 저장한 단어가 없어요."}</p>${!words.length ? `<span>원서에서 단어를 누른 뒤 ‘단어 저장’을 눌러 보세요.</span><button type="button" class="btn block" data-go="#/library">원서 읽으러 가기</button>` : ""}</div>
       </div></div>`;
   }
 
+  function filterVocabulary() {
+    const query = (state.wordQuery || "").trim().toLowerCase();
+    let count = 0;
+    document.querySelectorAll("[data-vocab]").forEach((card) => {
+      card.hidden = Boolean((query && !card.dataset.vocab.includes(query)) || (state.wordBook && card.dataset.book !== state.wordBook) || (state.wordFilter && state.wordFilter !== "all" && card.dataset.status !== state.wordFilter));
+      if (!card.hidden) count++;
+    });
+    const empty = document.getElementById("vocabulary-empty");
+    if (empty) empty.hidden = count > 0;
+  }
+
+  function saveDictionaryWord() {
+    const sheet = state.sheet;
+    if (sheet?.type !== "dict") return;
+    const found = findPassage(sheet.sid);
+    const bookId = sheet.bookId || found?.book.id || "";
+    const item = gutendexBook(bookId) || found?.book;
+    const id = savedWordKey(sheet.word, bookId);
+    if (!user.savedWords) user.savedWords = [];
+    if (user.savedWords.some((word) => word.id === id)) { toast("이미 저장한 단어예요."); return; }
+    const local = localDefine(sheet.word, sheet.sentence || "");
+    user.savedWords.unshift({ id, word: sheet.word, meaning: sheet.koWords?.join(" · ") || local?.ko || "", bookId, bookTitle: item?.title || "", sid: sheet.sid || "", sentence: sheet.sentence || "", status: "study", ts: Date.now() });
+    save();
+    state.scroll = "keep";
+    render();
+    toast("단어장에 저장했어요.");
+  }
+
+  function collectedQuotes() {
+    return Object.entries(user.marks || {}).flatMap(([bookId, marks]) => {
+      const recorded = Object.values(user.readingHistory || {}).flat().find((item) => String(item.id) === bookId);
+      const item = gutendexBook(bookId) || recorded || book(bookId);
+      return marks.filter((mark) => mark.quote?.trim()).map((mark) => ({
+        ...mark,
+        bookId,
+        bookTitle: mark.bookTitle || item?.title || "원서",
+        bookAuthor: mark.bookAuthor || item?.author || "",
+        bookCover: mark.bookCover || item?.cover || ""
+      }));
+    }).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  }
+
   function viewChallenge() {
-    const saved = latestSaved();
-    const passage = saved?.found;
-    if (!passage) {
-      return `<header class="bar"><button type="button" class="icon-btn" data-action="back" aria-label="뒤로">${icon("back")}</button><h1>번역도전</h1></header>
-        <div class="scroll"><div class="page"><p class="empty">번역할 문장이 없어요.</p></div></div>`;
-    }
-    const sid = passage.passage.id;
-    const mine = user.translations.find((row) => row.sentenceId === sid);
-    const rows = translationsOf(sid);
-    const form = state.challengeOpen
-      ? `<form id="trForm" class="challenge-form" data-sid="${sid}">
-          <label for="tr">${mine ? "내 번역 고치기" : "내 번역"}</label>
-          <textarea id="tr" maxlength="800" placeholder="이 문장을 한국어로 옮겨 보세요.">${mine ? esc(mine.text) : ""}</textarea>
-          <button class="btn block" type="submit">${mine ? "번역 수정하기" : "번역 올리기"}</button>
-        </form>`
-      : `<button type="button" class="btn block" data-action="challenge-write">${mine ? "내 번역 고치기" : "이 문장 번역하기"}</button>`;
-    const comments = rows.length
-      ? rows.map(commentCard).join("")
-      : `<p class="empty">아직 올라온 번역이 없어요. 첫 댓글을 남겨 보세요.</p>`;
-    return `<header class="bar"><button type="button" class="icon-btn" data-action="back" aria-label="뒤로">${icon("back")}</button><h1>번역도전</h1></header>
-      <div class="scroll"><div class="page">
-        <p class="subhead">${esc(passage.book.title)}</p>
-        <p class="challenge-line" lang="en">${esc(saved.sentence)}</p>
-        ${form}
-        <h2 class="section-label">다른 번역 ${rows.length}</h2>
-        <div class="comments">${comments}</div>
+    const quotes = collectedQuotes();
+    return `<header class="bar"><button type="button" class="icon-btn" data-action="back" aria-label="뒤로">${icon("back")}</button><h1>인용문장</h1></header>
+      <div class="scroll"><div class="page quotes-page">
+        <div class="quotes-heading"><h2>책 속에 남긴 문장</h2><span>${quotes.length}개의 문장</span></div>
+        <p class="quotes-intro">밑줄 친 문장과 그때의 내 생각을 모았어요.</p>
+        ${quotes.length ? quotes.map((quote) => `<div class="quote-swipe" data-quote-id="${esc(quote.id)}" data-book-id="${esc(quote.bookId)}" tabindex="0" aria-label="인용문장. 왼쪽으로 밀거나 왼쪽 화살표 키를 누르면 삭제 버튼이 나타나요."><button type="button" class="quote-delete" data-action="quote-delete" data-id="${esc(quote.id)}" data-book-id="${esc(quote.bookId)}" aria-label="${esc(quote.bookTitle)} 인용문장 삭제">삭제</button><article class="quote-card" data-color="${esc(quote.color || "yellow")}">
+          <div class="quote-source">${quote.bookCover ? `<img src="${esc(bookCoverUrl(quote.bookId, quote.bookTitle, quote.bookAuthor, quote.bookCover))}" alt="" loading="lazy">` : ""}<div><b>${esc(quote.bookTitle)}</b>${quote.bookAuthor ? `<span>${esc(quote.bookAuthor)}</span>` : ""}</div>${quote.ts ? `<time datetime="${new Date(quote.ts).toISOString()}">${dateKey(new Date(quote.ts)).replaceAll("-", ". ")}</time>` : ""}</div>
+          <blockquote lang="en">${esc(quote.quote)}</blockquote>
+          <div class="quote-thought"><h3>내 생각</h3><p class="${quote.comment ? "" : "no-comment"}">${esc(quote.comment || "아직 남긴 생각이 없어요.")}</p></div>
+          <button type="button" class="quote-read" data-go="${/^\d+$/.test(quote.bookId) ? `#/gutenberg/${quote.bookId}/read` : gutenbergHref(quote.bookId, true)}">원서에서 보기 <span aria-hidden="true">→</span></button>
+        </article></div>`).join("") : `<div class="quotes-empty">${icon("book")}<h3>기억하고 싶은 문장을 남겨 보세요</h3><p>원서에서 문장을 드래그해 밑줄을 긋고,<br>‘코멘트 추가’로 내 생각도 적을 수 있어요.</p><button type="button" class="btn block" data-go="#/library">원서 읽으러 가기</button></div>`}
       </div></div>`;
+  }
+
+  let quoteSwipe = null;
+  let quoteSwipeClickUntil = 0;
+
+  function onQuoteDown(event) {
+    if (event.button !== 0 || !event.isPrimary) return;
+    const row = event.target.closest(".quote-swipe");
+    document.querySelectorAll(".quote-swipe.is-open").forEach((item) => {
+      if (item !== row) item.classList.remove("is-open");
+    });
+    if (!row || event.target.closest("button, a, input, textarea")) return;
+    quoteSwipe = { row, id: event.pointerId, x: event.clientX, y: event.clientY, start: row.classList.contains("is-open") ? -80 : 0, offset: 0, armed: false };
+    quoteSwipe.offset = quoteSwipe.start;
+  }
+
+  function onQuoteMove(event) {
+    const gesture = quoteSwipe;
+    if (!gesture || gesture.id !== event.pointerId) return;
+    const dx = event.clientX - gesture.x;
+    const dy = event.clientY - gesture.y;
+    if (!gesture.armed) {
+      if (Math.abs(dy) > 8 && Math.abs(dy) >= Math.abs(dx)) { quoteSwipe = null; return; }
+      if (Math.abs(dx) < 8) return;
+      gesture.armed = true;
+      gesture.row.classList.add("is-swiping");
+      gesture.row.setPointerCapture(event.pointerId);
+    }
+    event.preventDefault();
+    gesture.offset = Math.max(-80, Math.min(0, gesture.start + dx));
+    gesture.row.style.setProperty("--quote-offset", `${gesture.offset}px`);
+  }
+
+  function onQuoteEnd(event) {
+    const gesture = quoteSwipe;
+    if (!gesture || gesture.id !== event.pointerId) return;
+    quoteSwipe = null;
+    gesture.row.classList.remove("is-swiping");
+    gesture.row.style.removeProperty("--quote-offset");
+    if (gesture.row.hasPointerCapture(event.pointerId)) gesture.row.releasePointerCapture(event.pointerId);
+    if (gesture.armed) {
+      gesture.row.classList.toggle("is-open", event.type === "pointercancel" ? gesture.start < 0 : gesture.offset < -32);
+      quoteSwipeClickUntil = Date.now() + 250;
+    }
+  }
+
+  function deleteQuote(bookId, id) {
+    const marks = user.marks?.[bookId];
+    const index = marks?.findIndex((mark) => mark.id === id) ?? -1;
+    if (index < 0) return;
+    marks.splice(index, 1);
+    save();
+    state.scroll = "keep";
+    render();
+    toast("인용문장을 삭제했어요.");
   }
 
   function commentCard(row) {
@@ -791,24 +935,56 @@
   }
 
   function columnListCard(item) {
+    const author = person(item.author);
     const lead = columnParagraphs(item)[0] || "";
-    const excerpt = lead.length > 72 ? `${lead.slice(0, 72)}…` : lead;
-    return `<button type="button" class="list-card column-card" data-go="#/column/${item.id}">
-      <b>${esc(item.title)}</b>
-      <p class="by">${esc(columnBookTitle(item))} · ${esc(person(item.author).name)}</p>
-      <p>${esc(excerpt)}</p>
-    </button>`;
+    const title = columnBookTitle(item);
+    const liked = !!user.columnLikes?.[item.id];
+    const likes = (item.likes || 0) + Number(liked);
+    const comments = columnComments(item).length;
+    const photo = item.image
+      ? `<img class="column-feed-photo" src="${esc(item.image)}" alt="${esc(item.title)}" style="object-position:${esc(item.focus || "center")}" loading="lazy">`
+      : `<span class="column-feed-book"><img src="${esc(bookCoverUrl(salonGutenbergId(item.bookId) || item.bookId, title, ""))}" alt="${esc(title)} 책 표지" loading="lazy"><span><small>이 책을 읽고</small><b>${esc(title)}</b></span></span>`;
+    const search = [item.title, author.name, title, lead].join(" ").toLocaleLowerCase();
+    return `<article class="column-feed-post" data-column-search="${esc(search)}">
+      <div class="column-feed-author-row">
+        <div class="column-feed-author">${profileAvatar(item.author, "column-feed-avatar")}<button type="button" class="column-feed-author-name" data-action="profile" data-id="${esc(item.author)}"><b>${esc(author.name)}</b><small>${esc(item.topic || title)}</small></button></div>
+        ${item.ts ? `<time datetime="${new Date(item.ts).toISOString()}">${dateKey(new Date(item.ts)).replaceAll("-", ". ")}</time>` : ""}
+      </div>
+      <button type="button" class="column-feed-content" data-go="#/column/${esc(item.id)}" aria-label="${esc(item.title)} 칼럼 읽기">
+        <h2>${esc(item.title)}</h2><p>${esc(lead)}</p>
+        <span class="column-feed-media">${photo}</span>
+      </button>
+      <div class="column-feed-caption">${icon("book")}<span>${esc(title)}</span></div>
+      <div class="column-feed-reactions">
+        <button type="button" class="column-feed-like${liked ? " is-liked" : ""}" data-action="column-like" data-id="${esc(item.id)}" aria-label="${esc(item.title)} 공감" aria-pressed="${liked}">${icon("heart")}<span>${likes}</span></button>
+        <button type="button" data-go="#/column/${esc(item.id)}" aria-label="${esc(item.title)} 댓글 ${comments}개 보기">${icon("chat")}<span>${comments}</span></button>
+        <button type="button" class="column-feed-open" data-go="#/column/${esc(item.id)}">더 읽기 <span aria-hidden="true">→</span></button>
+      </div>
+    </article>`;
   }
 
   function viewColumns() {
     const items = allColumns();
-    return `<div class="scroll"><div class="page">
-      <h1 class="page-title" style="font-size:30px">칼럼</h1>
-      <p class="subhead">책에 대한 글을 올리고, 서로의 칼럼에 댓글을 남겨요.</p>
-      <button type="button" class="btn dark block" data-go="#/columns/new">칼럼 쓰기</button>
-      <h2 class="section-label">살롱의 칼럼</h2>
-      ${items.length ? items.map(columnListCard).join("") : `<p class="empty">아직 올라온 칼럼이 없어요.</p>`}
+    return `<header class="columns-feed-header"><h1>칼럼</h1><div>
+      <button type="button" class="icon-btn" data-action="column-search" aria-label="칼럼 검색" aria-expanded="${!!state.columnSearchOpen}">${icon("search")}</button>
+      <button type="button" class="column-feed-write" data-go="#/columns/new">${icon("column")}<span>글쓰기</span></button>
+    </div></header>
+    <div class="scroll"><div class="columns-feed-page">
+      <div class="column-feed-search" ${state.columnSearchOpen ? "" : "hidden"}><label class="search">${icon("search")}<input id="column-search" type="search" placeholder="제목, 작가, 책으로 검색" aria-label="칼럼 검색어" value="${esc(state.columnQuery || "")}"></label></div>
+      <div class="columns-feed-list">${items.length ? items.map(columnListCard).join("") : `<p class="empty">아직 올라온 칼럼이 없어요.<br>책을 읽고 남은 생각을 나눠 보세요.</p>`}</div>
+      <p class="empty column-search-empty" hidden>검색한 칼럼이 없어요.</p>
     </div></div>`;
+  }
+
+  function filterColumns() {
+    const query = (state.columnQuery || "").trim().toLocaleLowerCase();
+    let visible = 0;
+    document.querySelectorAll("[data-column-search]").forEach((post) => {
+      post.hidden = !!query && !post.dataset.columnSearch.includes(query);
+      if (!post.hidden) visible += 1;
+    });
+    const empty = document.querySelector(".column-search-empty");
+    if (empty) empty.hidden = !query || visible > 0;
   }
 
   function viewNewColumn() {
@@ -844,15 +1020,14 @@
         <h2>${esc(item.title)}</h2>
         <p class="by">${esc(columnBookTitle(item))} · ${esc(person(item.author).name)}</p>
         ${paragraphs.map((paragraph) => `<p class="blurb">${esc(paragraph)}</p>`).join("")}
-        <button type="button" class="btn block" data-go="${gutenbergHref(salonGutenbergId(item.bookId) || item.bookId)}">원서 보러 가기</button>
         <section class="column-comments">
           <h3>댓글 ${comments.length}</h3>
-          ${notes}
           <form id="columnComment" class="field" data-id="${esc(item.id)}">
             <label for="colnote">댓글 남기기</label>
             <textarea id="colnote" maxlength="280" placeholder="이 칼럼에 대한 생각을 적어 보세요." required></textarea>
             <button class="btn block" type="submit">댓글 남기기</button>
           </form>
+          ${notes}
         </section>
       </article></div>`;
   }
@@ -1025,6 +1200,25 @@
     return "고전 원서입니다.";
   }
 
+  function bookCoverUrl(id, title = "", author = "") {
+    const key = salonGutenbergId(String(id)) || String(id || "");
+    const local = book(String(id)) || salonTwin({ id: key });
+    const name = String(title || local?.titleEn || local?.title || "Classic Literature").trim();
+    const writer = String(author || local?.authorEn || local?.author || "").slice(0, 30);
+    const lines = [];
+    let line = "";
+    for (const word of name.slice(0, 160).split(/\s+/)) {
+      if (line && (line + " " + word).length > 19) { lines.push(line); line = ""; }
+      let rest = word;
+      while (rest.length > 19) { lines.push(rest.slice(0, 19)); rest = rest.slice(19); }
+      line = line ? line + " " + rest : rest;
+    }
+    if (line) lines.push(line);
+    const text = lines.slice(0, 6).map((part, index) => `<tspan x="32" dy="34">${esc(part + (index === 5 && lines.length > 6 ? "…" : ""))}</tspan>`).join("");
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="440" viewBox="0 0 300 440"><rect width="300" height="440" fill="#243056"/><rect x="14" y="14" width="272" height="412" rx="3" fill="none" stroke="#d9bd7a"/><text x="32" y="53" fill="#d9bd7a" font-size="12" font-family="sans-serif" letter-spacing="2">CLASSIC SALON</text><path d="M32 83h64" stroke="#d9bd7a" stroke-width="2"/><text x="32" y="112" fill="#fffaf0" font-size="26" font-family="sans-serif" font-weight="600">${text}</text><text x="32" y="385" fill="#d9bd7a" font-size="13" font-family="sans-serif">${esc(writer)}</text></svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  }
+
   function mapGutendex(row) {
     if (!row?.id || !row.title) return null;
     const formats = row.formats || {};
@@ -1045,7 +1239,7 @@
       downloads: Number(row.download_count) || 0,
       copyright: row.copyright,
       languages: row.languages || [],
-      cover: safeRemoteUrl(formats["image/jpeg"]),
+      cover: bookCoverUrl(row.id, row.title, authors[0]?.name || "", safeRemoteUrl(formats["image/jpeg"])),
       text: gutendexSource(formats)
     };
   }
@@ -1062,7 +1256,7 @@
 
   function gutendexCard(item) {
     const picture = item.cover
-      ? `<img class="gutendex-cover" src="${esc(item.cover)}" alt="">`
+      ? `<img class="gutendex-cover" src="${esc(bookCoverUrl(item.id, item.title, item.author, item.cover))}" alt="">`
       : `<div class="gutendex-cover bare"></div>`;
     return `<button type="button" class="grid-card" data-go="#/gutenberg/${item.id}">${picture}<b>${esc(item.title)}</b><span>${esc(item.author)}</span></button>`;
   }
@@ -1171,7 +1365,7 @@
     } finally {
       gutendexFlight = false;
     }
-    if (parse().name === "home" || parse().name === "library" || parse().name === "gutenberg" || parse().name === "talk" || parse().name === "newcolumn" || parse().name === "newclub") {
+    if (parse().name === "home" || parse().name === "library" || parse().name === "gutenberg" || parse().name === "thread" || parse().name === "talk" || parse().name === "newcolumn" || parse().name === "newclub") {
       state.scroll = "keep";
       render();
     }
@@ -1224,7 +1418,7 @@
     const years = yearSpan(writer.birth, writer.death);
     const meta = [writer.name, years, bookGenre(item)].filter(Boolean).map((text) => esc(text)).join(" · ");
     const picture = item.cover
-      ? `<div class="cover wide slim" style="--a:#243056;--b:#101828;--fg:#fff"><img src="${esc(item.cover)}" alt=""></div>`
+      ? `<div class="cover wide slim" style="--a:#243056;--b:#101828;--fg:#fff"><img src="${esc(bookCoverUrl(item.id, item.title, item.author, item.cover))}" alt=""></div>`
       : "";
     const read = item.text
       ? `<button type="button" class="btn" data-go="#/gutenberg/${item.id}/read">원서 읽기</button>`
@@ -1542,10 +1736,11 @@
     if (!job || job.status !== "loading" || !job.key || bookTextFlight === job.key) return;
     bookTextFlight = job.key;
     try {
-      const response = await fetch(`/api/book-text?url=${encodeURIComponent(job.key)}`);
+      const response = await fetch(`/api/book-text?url=${encodeURIComponent(job.key)}`, { signal: AbortSignal.timeout(30000) });
       if (!response.ok) throw new Error(String(response.status));
       let raw = await response.text();
-      if (/\.html?(?:\.images)?(?:$|\?)/i.test(job.key)) raw = htmlToText(raw);
+      const format = response.headers.get("X-Book-Format");
+      if (format === "html" || (!format && /\.html?(?:\.images)?(?:$|\?)/i.test(job.key))) raw = htmlToText(raw);
       const paragraphs = shapeParagraphs(gutenbergBody(raw).split(/\n\s*\n/).map((part) => part.replace(/\s+/g, " ").trim()).filter(Boolean));
       if (!paragraphs.length) throw new Error("empty");
       bookTextCache.set(job.key, paragraphs);
@@ -1553,7 +1748,7 @@
       state.bookText = { id: job.id, status: "ready", key: job.key, paragraphs };
     } catch (error) {
       if (state.bookText?.key !== job.key) return;
-      state.bookText = { id: job.id, status: "error", key: job.key, paragraphs: [] };
+      state.bookText = { id: job.id, status: "error", key: job.key, paragraphs: [], error: error.name === "TimeoutError" ? "원문 응답이 지연되고 있어요." : "원문 제공 서버에 연결하지 못했어요." };
     } finally {
       if (bookTextFlight === job.key) bookTextFlight = "";
     }
@@ -1636,7 +1831,7 @@
     const body = !item
       ? `<p class="empty">${state.gutendex?.status === "loading" ? "책을 불러오고 있어요." : "이 책을 찾지 못했어요."}</p>`
       : text?.status === "error"
-        ? `<p class="empty">원문을 불러오지 못했어요.</p><button type="button" class="btn" data-action="book-retry" data-id="${esc(item.id)}">다시 읽기</button>`
+        ? `<p class="empty">${esc(text.error || "원문을 불러오지 못했어요.")}<br>잠시 후 다시 시도해 주세요.</p><button type="button" class="btn" data-action="book-retry" data-id="${esc(item.id)}">다시 읽기</button>`
         : text?.status === "missing"
           ? `<p class="empty">이 판본의 원문 주소가 없어요.</p>`
           : `<p class="empty">원문을 이 화면으로 불러오고 있어요.</p>`;
@@ -1761,6 +1956,7 @@
     const frame = document.querySelector(".leaf-frame");
     const track = document.querySelector(".leaf-track");
     if (!frame || !track) return;
+    recordReading(state.readerBook);
     const pages = Number(frame.dataset.pages) || 1;
     const page = Math.min(pages - 1, Math.max(0, state.readerPage || 0));
     state.readerPage = page;
@@ -1876,13 +2072,14 @@
 
   function orderedRange(anchor, current) {
     const passage = passageOf(anchor);
-    if (!passage) return null;
+    const page = passage?.closest(".leaf-page");
+    if (!page) return null;
     let end = current;
-    if (!end || passageOf(end) !== passage) {
+    if (!end || passageOf(end)?.closest(".leaf-page") !== page) {
       end = document.createRange();
-      end.selectNodeContents(passage);
+      end.selectNodeContents(page);
       const node = current?.startContainer;
-      const after = node && (passage.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const after = node && (page.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING);
       end.collapse(!after);
     }
     const range = document.createRange();
@@ -1900,12 +2097,26 @@
     const range = orderedRange(anchor, current);
     const passage = range && passageOf(range);
     if (!range || !passage) return null;
-    const quote = range.toString().replace(/\s+/g, " ").trim();
-    if (quote.length < 2 || quote.length > 420) return null;
+    // A DOM range joins adjacent paragraphs without a separating space.
+    // Read each selected passage separately so saved quotes can be found again.
+    const pieces = [...passage.closest(".leaf-page").querySelectorAll(".passage")]
+      .filter((part) => range.intersectsNode(part))
+      .map((part) => {
+        const selected = document.createRange();
+        selected.selectNodeContents(part);
+        if (range.compareBoundaryPoints(Range.START_TO_START, selected) > 0)
+          selected.setStart(range.startContainer, range.startOffset);
+        if (range.compareBoundaryPoints(Range.END_TO_END, selected) < 0)
+          selected.setEnd(range.endContainer, range.endOffset);
+        return normQuote(selected.toString());
+      }).filter(Boolean);
+    const quote = pieces.join(" ");
+    if (quote.length < 2) return null;
     const pre = document.createRange();
     pre.selectNodeContents(passage);
     pre.setEnd(range.startContainer, range.startOffset);
-    return { quote, before: pre.toString().replace(/\s+/g, " ").slice(-40), range };
+    const leading = range.toString().match(/^\s*/)?.[0] || "";
+    return { quote, before: (pre.toString() + leading).replace(/\s+/g, " ").slice(-40), range };
   }
 
   function paintInkRange(anchor, current) {
@@ -1983,6 +2194,16 @@
     if (!gesture.armed || !gesture.anchor) {
       const ink = document.elementFromPoint(event.clientX, event.clientY)?.closest?.(".ink");
       if (ink?.dataset.mark) showInkPop(ink.dataset.mark);
+      else if (gesture.anchor?.startContainer.nodeType === 3) {
+        const node = gesture.anchor.startContainer;
+        const offset = gesture.anchor.startOffset;
+        const matches = [...node.textContent.matchAll(/[A-Za-z]+(?:['’-][A-Za-z]+)*/g)];
+        const match = matches.find((entry) => entry.index <= offset && entry.index + entry[0].length >= offset);
+        if (match) {
+          swallowClick = true;
+          openDict(match[0], "", { bookId: state.readerBook, sentence: passageOf(gesture.anchor)?.textContent || "" });
+        }
+      }
       return;
     }
     const current = pointRangeNear(event.clientX, event.clientY) || gesture.current || gesture.anchor;
@@ -2005,7 +2226,8 @@
       paintMarks();
       return;
     }
-    const mark = { id: uid(), quote: described.quote, before: described.before, comment: "", color: "yellow", ts: Date.now() };
+    const markedBook = gutendexBook(state.readerBook);
+    const mark = { id: uid(), quote: described.quote, before: described.before, comment: "", color: "yellow", ts: Date.now(), bookTitle: markedBook?.title || "", bookAuthor: markedBook?.author || "", bookCover: markedBook?.cover || "" };
     list.push(mark);
     save();
     paintMarks();
@@ -2142,7 +2364,7 @@
     while (walker.nextNode()) {
       const node = walker.currentNode;
       if (!node.parentElement?.closest(".passage")) continue;
-      if (range.intersectsNode(node) && node.textContent) nodes.push(node);
+      if (textNodeOverlap(range, node) > 0) nodes.push(node);
     }
     if (!nodes.length) return;
     const endNode = nodes[nodes.length - 1];
@@ -2188,11 +2410,32 @@
     });
     frame.querySelectorAll(".passage").forEach((passage) => passage.normalize());
     const marks = user.marks?.[state.readerBook] || [];
+    if (!marks.length) return;
+    // Search the continuous book text, then paint each intersecting paragraph.
+    // This keeps a quote intact across paragraphs and changes in page size.
+    let position = 0;
+    const passages = [...frame.querySelectorAll(".leaf-page .passage")].map((passage) => {
+      const text = passage.textContent.replace(/\s+/g, " ");
+      const entry = { passage, text, start: position, end: position + text.length };
+      position = entry.end + 1;
+      return entry;
+    });
+    const flat = passages.map((entry) => entry.text).join(" ");
     marks.forEach((mark) => {
-      frame.querySelectorAll(".leaf-page .passage").forEach((passage) => {
-        const flat = passage.textContent.replace(/\s+/g, " ");
-        markHits(flat, mark).forEach(([start, end]) => {
-          const range = textOffsetRange(passage, start, end);
+      markHits(flat, mark).forEach(([start, end]) => {
+        passages.filter((entry) => entry.end > start && entry.start < end).forEach((entry) => {
+          const rawOffset = (offset) => {
+            const raw = entry.passage.textContent;
+            let normalized = 0;
+            for (const match of raw.matchAll(/\s+|[^\s]/g)) {
+              if (normalized === offset) return match.index;
+              normalized += 1;
+            }
+            return raw.length;
+          };
+          const range = textOffsetRange(entry.passage,
+            rawOffset(Math.max(start - entry.start, 0)),
+            rawOffset(Math.min(end - entry.start, entry.text.length)));
           if (range) wrapRange(range, mark.id, mark.color || "yellow");
         });
       });
@@ -2215,6 +2458,7 @@
         <button type="button" class="ink-swatch" data-action="mark-color" data-color="purple" aria-label="파스텔 퍼플"></button>
       </div>
       <div class="ink-actions">
+        <button type="button" class="ink-note" data-action="mark-word" hidden>단어 뜻 · 저장</button>
         <button type="button" class="ink-note" data-action="mark-comment">코멘트 추가</button>
         <button type="button" class="ink-note ink-cite" data-action="mark-cite">토론 인용</button>
       </div>
@@ -2265,6 +2509,8 @@
     const pop = ensureInkPop();
     if (!mark || !pop) return;
     pop.dataset.mark = id;
+    const wordButton = pop.querySelector("[data-action='mark-word']");
+    if (wordButton) wordButton.hidden = !/^[A-Za-z]+(?:['’-][A-Za-z]+)*$/.test(mark.quote.trim());
     const commentBtn = pop.querySelector("[data-action='mark-comment']");
     if (commentBtn) commentBtn.textContent = "코멘트 추가";
     const note = pop.querySelector(".ink-comment");
@@ -2346,19 +2592,35 @@
     });
   }
 
-  function talkClubCard(row, q) {
-    const { item, member, last, find } = row;
-    const novel = book(item.bookId);
-    const bookName = novel?.title || clubTitle(item.bookId);
-    const who = last && last.type !== "system" ? person(last.author) : null;
-    const preview = member
-      ? `${who ? esc(who.name) + " · " : ""}${esc(last ? last.text : "아직 이야기가 없어요.")}`
-      : `<span class="lock">${icon("lock")} 입장 코드 <span class="code">${esc(item.code)}</span></span>`;
-    return `<button type="button" class="list-card" data-go="#/club/${item.id}" data-talk="${esc(find)}" data-talk-kind="club"${q && !find.includes(q) ? " hidden" : ""}>
-      <b>${esc(item.name)}</b>
-      <p class="by" style="margin-top:6px">${esc(bookName)}${member ? "" : " · 비공개"}</p>
-      <p class="by">${preview}</p>
+  function discussionSummary(roomId, members) {
+    const log = messages(roomId).filter((row) => row.type !== "system");
+    const last = log[log.length - 1] || null;
+    const participants = new Set((members || log.map((row) => row.author)).filter(Boolean)).size;
+    return { last, participants };
+  }
+
+  function discussionDate(ts) {
+    if (!ts) return "아직 대화가 없어요";
+    const date = new Date(ts);
+    return `${dateKey(date).replaceAll("-", ".")} ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  }
+
+  function discussionCard({ title, roomName = "", href, last, participants, find, kind, query = "", locked = false }) {
+    const preview = locked ? "입장 후 마지막 메시지를 확인할 수 있어요." : (last?.text || last?.quote || "아직 이야기가 없어요.");
+    const author = !locked && last?.author ? person(last.author).name : "";
+    return `<button type="button" class="list-card discussion-card" data-go="${esc(href)}" data-talk="${esc(find)}" data-talk-kind="${kind}"${query && !find.includes(query) ? " hidden" : ""}>
+      <b class="discussion-title">${esc(title)}</b>
+      ${roomName ? `<span class="discussion-room">${locked ? `${icon("lock")} ` : ""}${esc(roomName)}</span>` : ""}
+      <p class="discussion-preview">${author ? `<span>${esc(author)} · </span>` : ""}${esc(preview)}</p>
+      <div class="discussion-meta">${!locked && last?.ts ? `<time datetime="${new Date(last.ts).toISOString()}">${discussionDate(last.ts)}</time>` : `<span>${locked ? "비공개 대화" : "아직 대화가 없어요"}</span>`}<span class="discussion-participants">${icon("user")} 참여 ${participants}명</span></div>
     </button>`;
+  }
+
+  function talkClubCard(row, q) {
+    const { item, member, find } = row;
+    const members = [...(item.members || []), item.host, ...(member ? ["me"] : [])];
+    const summary = discussionSummary(`club:${item.id}`, members);
+    return discussionCard({ title: clubTitle(item.bookId) || "원서", roomName: item.name, href: `#/club/${item.id}`, ...summary, find, kind: "club", query: q, locked: !member });
   }
 
   function viewTalk() {
@@ -2367,21 +2629,13 @@
     const q = foldTalk(state.talkQuery);
     const rows = books.map((item) => {
       const room = discussionRoom(item);
-      const log = messages(room.roomId);
-      const last = log[log.length - 1];
-      const who = last ? person(last.author) : null;
-      const preview = last ? last.text : "아직 이야기가 없어요.";
-      return { item, last, who, preview, count: log.length, find: talkFindText(item) };
+      return { item, ...discussionSummary(room.roomId), find: talkFindText(item) };
     }).sort((a, b) => (b.last?.ts || 0) - (a.last?.ts || 0));
     const clubs = talkClubRows();
     const publicShown = rows.filter((row) => !q || row.find.includes(q));
     const clubShown = clubs.filter((row) => !q || row.find.includes(q));
     const body = rows.length
-      ? rows.map(({ item, last, who, preview, count, find }) => `<button type="button" class="list-card" data-go="#/gutenberg/${item.id}" data-talk="${esc(find)}" data-talk-kind="public"${q && !find.includes(q) ? " hidden" : ""}>
-          <b>${esc(item.title)}</b>
-          <p class="by" style="margin-top:6px">${who ? esc(who.name) + " · " : ""}${esc(preview)}</p>
-          <p class="by">${count}개의 말${last ? ` · ${fmt(last.ts)}` : ""}</p>
-        </button>`).join("")
+      ? rows.map(({ item, last, participants, find }) => discussionCard({ title: item.title, href: `#/talk/${item.id}`, last, participants, find, kind: "public", query: q })).join("")
       : `<p class="empty">${state.gutendex?.status === "error" ? "원서를 불러오지 못했어요." : "원서를 불러오고 있어요."}</p>`;
     const showEmpty = scope === "club"
       ? Boolean(q && clubs.length && !clubShown.length)
@@ -2408,8 +2662,35 @@
   }
 
   function viewThread(route) {
-    if (redirectSalonBook(route.id)) return `<div class="scroll"><p class="empty">원서로 이동하고 있어요.</p></div>`;
-    return missing();
+    const id = salonGutenbergId(route.id) || route.id;
+    const item = gutendexBook(id);
+    const local = book(route.id) || salonTwin({ id });
+    const recorded = Object.values(user.readingHistory || {}).flat().find((entry) => entry.id === id);
+    const novel = item || (local ? { id, title: local.titleEn || local.title, author: local.authorEn || local.author } : recorded);
+    if (!novel) {
+      return `<header class="bar"><button type="button" class="icon-btn" data-go="#/talk" aria-label="뒤로">${icon("back")}</button><h1>공개 토론</h1></header><div class="scroll"><p class="empty">${state.gutendex?.status === "loading" ? "토론방을 불러오고 있어요." : "이 토론방을 찾지 못했어요."}</p></div>`;
+    }
+    const room = discussionRoom(novel);
+    const summary = discussionSummary(room.roomId);
+    const members = [...new Set(messages(room.roomId).filter((row) => row.type !== "system").map((row) => row.author))].map(person);
+    const headerAction = `<button type="button" class="icon-btn chat-leave" data-go="#/talk" aria-label="토론방 나가기" title="토론방 나가기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5m4-12 4 4-4 4m-5-4h12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
+    return chatRoomShell({ title: novel.title, sub: `공개 · 참여 ${summary.participants}명`, back: "#/talk", roomId: room.roomId, members, compactHeader: true, headerAction, prompts: room.prompts, placeholder: "이 책에 대한 생각을 남겨 보세요" });
+  }
+
+  function chatRoomShell({ title, sub, back, backAction, roomId, intro, controls, members = [], extra = "", prompts = [], placeholder, compactHeader = false, headerAction = "" }) {
+    const headerProfiles = compactHeader && members.length ? `<div class="members chat-header-members" aria-label="참여자 ${esc(members.map((member) => member.name).join(", "))}">${members.slice(0, 5).map((member) => profileAvatar(member.id, "avatar")).join("")}${members.length > 5 ? `<span class="avatar chat-member-more">+${members.length - 5}</span>` : ""}</div>` : "";
+    return `<header class="bar ${compactHeader ? "compact-chat-bar" : ""}"><button type="button" class="icon-btn" ${backAction ? `data-action="${backAction}"` : `data-go="${esc(back)}"`} aria-label="뒤로">${icon("back")}</button><div class="grow"><div class="chat-title-row"><h1>${esc(title)}</h1></div><p>${esc(sub)}</p></div>${headerProfiles}${headerAction}</header>
+      <div class="scroll">
+        ${!compactHeader ? `<div class="detail" style="padding-bottom:8px">
+          <div class="banner">${intro}</div>
+          <div class="cta-row">${controls}</div>
+          ${members.length ? `<div class="members" style="margin-top:12px">${members.map((member) => avatar(member, `title="${esc(member.name)}"`)).join("")}</div>` : ""}
+          ${extra}
+        </div>` : ""}
+        ${talkLog(roomId)}
+      </div>
+      ${prompts.length ? `<div class="prompts">${prompts.map((text) => `<button type="button" class="prompt" data-action="prompt" data-text="${esc(text)}">${esc(text)}</button>`).join("")}</div>` : ""}
+      <form class="composer" id="chatForm" data-room="${esc(roomId)}"><textarea id="composer" rows="1" maxlength="500" placeholder="${esc(placeholder)}">${esc(grabComposer(roomId))}</textarea><button class="round" type="submit" aria-label="보내기">${icon("send")}</button></form>`;
   }
 
   function threadShell({ title, sub, back, roomId, prompts, saved }) {
@@ -2449,11 +2730,50 @@
     return `${board}<div class="chat" id="chatlog">${chat.map(bubble).join("")}${vacant}${waiting}</div>`;
   }
 
+  function profilePhoto(id) {
+    const source = id === "me" ? user : S.people[id];
+    const raw = String(source?.profilePhoto || source?.photo || source?.avatarUrl || "");
+    if (/^img\/[A-Za-z0-9_./-]+$/.test(raw) && !raw.includes("..")) return raw;
+    try { const url = new URL(raw); return url.protocol === "https:" ? url.href : ""; } catch { return ""; }
+  }
+
+  function profileAvatar(id, className = "") {
+    const who = person(id);
+    const photo = profilePhoto(id);
+    return `<button type="button" class="profile-avatar ${className}" data-action="profile" data-id="${esc(id)}" aria-label="${esc(who.name)} 프로필 보기" title="${esc(who.name)}" style="--profile-color:${esc(who.color)}"><span>${esc(who.name.slice(0, 1))}</span>${photo ? `<img src="${esc(photo)}" alt="" loading="lazy">` : ""}</button>`;
+  }
+
   function bubble(row) {
     if (row.type === "system") return `<p class="system">${esc(row.text)}</p>`;
     const who = person(row.author);
     const mine = row.author === "me";
-    return `<div class="bubble ${mine ? "mine" : ""}"><p class="who">${esc(who.name)}</p><div class="msg">${esc(row.text)}<span class="time">${fmt(row.ts)}</span></div></div>`;
+    return `<div class="bubble chat-message ${mine ? "mine" : ""}">${!mine ? profileAvatar(row.author, "message-avatar") : ""}<div class="message-content"><p class="who">${esc(who.name)}</p><div class="msg">${esc(row.text)}<span class="time">${fmt(row.ts)}</span></div></div></div>`;
+  }
+
+  function profileDetails(id) {
+    const source = id === "me" ? user : S.people[id];
+    if (!source) return null;
+    const level = Math.max(attendanceStats(source.attendance).level, Number.isInteger(source.level) ? source.level : 1);
+    const columns = allColumns().filter((item) => item.author === id);
+    const entries = id === "me" ? Object.entries(user.readingHistory || {}).sort(([a], [b]) => b.localeCompare(a)).flatMap(([, books]) => books) : (source.readingBooks || []);
+    const reading = [...new Map(entries.map((entry) => {
+      const item = typeof entry === "object" ? entry : gutendexBook(String(entry)) || book(String(entry));
+      return item?.id ? [String(item.id), item] : null;
+    }).filter(Boolean)).values()];
+    return { who: person(id), level, columns, reading };
+  }
+
+  function viewProfile(route) {
+    const profile = profileDetails(route.id);
+    if (!profile) return missing();
+    const { who, level, columns, reading } = profile;
+    const photo = profilePhoto(route.id);
+    return `<header class="bar"><button type="button" class="icon-btn" data-go="${esc(state.profileBack || "#/talk")}" aria-label="채팅으로 돌아가기">${icon("back")}</button><h1>독자 프로필</h1></header>
+      <div class="scroll"><div class="page reader-profile-page">
+        <section class="reader-profile-identity"><div class="profile-picture" style="--profile-color:${esc(who.color)}"><span>${esc(who.name.slice(0, 1))}</span>${photo ? `<img src="${esc(photo)}" alt="${esc(who.name)} 프로필 사진">` : ""}</div><h2>${esc(who.name)}</h2><span class="reader-profile-level">Lv. ${level}</span><p>독서 레벨</p></section>
+        <section class="reader-profile-section"><h3>작성한 칼럼 <span>${columns.length}</span></h3>${columns.length ? columns.map((item) => `<button type="button" class="profile-column" data-go="#/column/${esc(item.id)}"><b>${esc(item.title)}</b><span>${esc(item.bookTitle || clubTitle(item.bookId) || "")}</span></button>`).join("") : `<p class="profile-empty">아직 작성한 칼럼이 없어요.</p>`}</section>
+        <section class="reader-profile-section"><h3>읽고 있는 책 <span>${reading.length}</span></h3>${reading.length ? reading.map((item) => `<button type="button" class="profile-reading" data-go="${gutenbergHref(item.id)}">${item.cover ? `<img src="${esc(bookCoverUrl(item.id, item.title, item.author, item.cover))}" alt="">` : `<span class="profile-book-placeholder">${icon("book")}</span>`}<span><b>${esc(item.titleEn || item.title)}</b><span>${esc(item.authorEn || item.author || "")}</span></span></button>`).join("") : `<p class="profile-empty">공개된 독서 기록이 없어요.</p>`}</section>
+      </div></div>`;
   }
 
   function viewClubs() {
@@ -2486,14 +2806,7 @@
   }
 
   function clubCard(item) {
-    const member = isMember(item);
-    return `<button type="button" class="club-card" data-go="#/club/${item.id}">
-      <span class="lock">${icon("lock")} ${member ? "참여 중" : "비공개"}</span>
-      <h3 style="margin:6px 0 2px">${esc(item.name)}</h3>
-      <p class="by">${esc(clubTitle(item.bookId))} · ${esc(item.intro)}</p>
-      <div class="members">${item.members.slice(0, 5).map((id) => avatar(person(id))).join("")}${member ? avatar(person("me")) : ""}</div>
-      ${member ? "" : `<p class="by">체험 코드 <span class="code">${esc(item.code)}</span></p>`}
-    </button>`;
+    return talkClubCard({ item, member: isMember(item), find: foldTalk([item.name, clubTitle(item.bookId)].join(" ")) }, "");
   }
 
   function viewClub(route) {
@@ -2515,26 +2828,11 @@
           <p class="note">체험이라면 <span class="code">${esc(item.code)}</span> 를 입력해 보세요.</p>
         </div></div>`;
     }
-    const chapter = novel?.chapters?.find((row) => row.no === item.chapter) || novel?.chapters?.[0];
     const roomId = `club:${item.id}`;
-    const members = item.members.map(person);
-    members.push(person("me"));
-    const saved = grabComposer(roomId);
-    return `<header class="bar"><button type="button" class="icon-btn" data-action="talk-clubs" aria-label="뒤로">${icon("back")}</button><div class="grow"><h1>${esc(item.name)}</h1><p>비공개 · ${members.length}명</p></div></header>
-      <div class="scroll">
-        <div class="detail" style="padding-bottom:8px">
-          <div class="banner">${esc(item.intro)}${novel && chapter ? `<br>이번 진도 · ${esc(novel.title)} ${esc(chapter.label)} ${esc(chapter.title)}` : ""}</div>
-          <div class="cta-row">
-            <button type="button" class="btn small" data-go="${gutenbergHref(novel?.id || item.bookId, true)}">이번 장면 읽기</button>
-            <button type="button" class="btn ghost small" data-action="copy" data-text="${esc(item.code)}">코드 ${esc(item.code)}</button>
-          </div>
-          <div class="members" style="margin-top:12px">${members.map((p) => avatar(p, `title="${esc(p.name)}"`)).join("")}</div>
-          <button type="button" class="btn ghost small" data-action="leave" data-id="${item.id}">${state.leaving === item.id ? "정말 나갈까요?" : "클럽 나가기"}</button>
-        </div>
-        <div class="chat">${messages(roomId).map(bubble).join("")}${state.typing === roomId ? `<p class="typing">클럽에서 답을 고르는 중…</p>` : ""}</div>
-      </div>
-      ${item.prompts ? `<div class="prompts">${item.prompts.map((text) => `<button type="button" class="prompt" data-action="prompt" data-text="${esc(text)}">${esc(text)}</button>`).join("")}</div>` : ""}
-      <form class="composer" id="chatForm" data-room="${roomId}"><textarea id="composer" maxlength="500" placeholder="클럽 안에만 남는 이야기">${esc(saved || "")}</textarea><button class="round" type="submit" aria-label="보내기">${icon("send")}</button></form>`;
+    const members = [...new Set([...(item.members || []), item.host, "me"].filter(Boolean))].map(person);
+    const leaving = state.leaving === item.id;
+    const headerAction = `<button type="button" class="icon-btn chat-leave ${leaving ? "confirming" : ""}" data-action="leave" data-id="${item.id}" aria-label="${leaving ? "한 번 더 눌러 클럽 나가기" : "클럽 나가기"}" title="${leaving ? "한 번 더 눌러 클럽 나가기" : "클럽 나가기"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5m4-12 4 4-4 4m-5-4h12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
+    return chatRoomShell({ title: item.name, sub: `비공개 · 참여 ${members.length}명`, backAction: "talk-clubs", roomId, members, compactHeader: true, headerAction, prompts: item.prompts || [], placeholder: "클럽 안에만 남는 이야기" });
   }
 
   function viewNewClub() {
@@ -2551,19 +2849,14 @@
   }
 
   function viewMe() {
-    const countTr = user.translations.length;
-    const countMsg = user.messages.filter((row) => row.author === "me").length;
-    return `<div class="scroll"><div class="page">
+    const reading = profileDetails("me").reading;
+    return `<div class="scroll"><div class="page me-page">
       <h1 class="page-title" style="font-size:30px">나의 살롱</h1>
-      <div class="me-head" style="margin-top:16px">${avatar(person("me"))}<div><b>${esc(user.nickname)}</b><p class="by">이 브라우저에 저장된 독서</p></div></div>
-      <div class="stat-row">
-        <div class="stat"><b>${countTr}</b><span>번역</span></div>
-        <div class="stat"><b>${countMsg}</b><span>토론</span></div>
-        <div class="stat"><b>${(user.columns || []).length}</b><span>칼럼</span></div>
-      </div>
-      <form id="nickForm" class="field"><label for="nick">이름 바꾸기</label>
-        <div class="cta-row"><input id="nick" maxlength="12" value="${esc(user.nickname)}"><button class="btn" type="submit">저장</button></div>
-      </form>
+      <div class="me-head" style="margin-top:16px">${avatar(person("me"))}<div class="me-name-row"><b>${esc(user.nickname)}</b><button type="button" class="icon-btn me-edit-name" data-action="nickname-edit" aria-label="닉네임 변경" title="닉네임 변경"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5M4 20l5-1L20 8a2 2 0 0 0-5-5L4 14v6Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div></div>
+      <section class="me-reading" aria-labelledby="me-reading-title">
+        <h2 id="me-reading-title" class="section-label">현재 읽고 있는 책</h2>
+        ${reading.length ? `<div class="me-reading-list">${reading.map((item) => `<button type="button" class="me-reading-book" data-go="${gutenbergHref(salonGutenbergId(item.id) || item.id, true)}"><img src="${esc(bookCoverUrl(item.id, item.titleEn || item.title, item.authorEn || item.author || ""))}" alt=""><span><b>${esc(item.titleEn || item.title)}</b><small>${esc(item.authorEn || item.author || "")}</small><span class="me-reading-resume">이어 읽기 <span aria-hidden="true">→</span></span></span></button>`).join("")}</div>` : `<div class="me-reading-empty">${icon("book")}<p>아직 읽고 있는 책이 없어요.</p><button type="button" class="btn small" data-go="#/library">서재에서 책 고르기</button></div>`}
+      </section>
       <h2 class="section-label">설정</h2>
       <div class="theme-pick" role="group" aria-label="화면 모드">
         <button type="button" class="theme-opt ${user.theme === "dark" ? "" : "on"}" data-action="theme" data-id="light" aria-pressed="${user.theme === "dark" ? "false" : "true"}">
@@ -2573,21 +2866,6 @@
           <span class="swatch dark"></span><b>다크</b><span class="theme-name">네이비</span>
         </button>
       </div>
-      <h2 class="section-label">펼쳐 둔 책</h2>
-      ${Object.keys(user.read).some((id) => !salonGutenbergId(id)) ? Object.keys(user.read).map((id) => {
-        if (salonGutenbergId(id)) return "";
-        const item = book(id);
-        if (!item) return "";
-        const chapter = user.progress[id]?.chapter || user.read[id][0];
-        return `<button type="button" class="list-card" data-go="#/read/${id}/${chapter}"><b>${esc(item.title)}</b><p class="by">${user.read[id].length} / ${item.chapters.length} 장면</p></button>`;
-      }).join("") : `<p class="empty">아직 펼친 책이 없어요.</p>`}
-      <h2 class="section-label">내가 올린 번역</h2>
-      ${user.translations.length ? user.translations.slice().reverse().map((row) => {
-        const found = findPassage(row.sentenceId);
-        const href = found ? gutenbergHref(found.book.id) : "#/library";
-        const title = found ? (found.book.titleEn || found.book.title) : "번역";
-        return `<button type="button" class="list-card" data-go="${href}"><b>${esc(title)}</b><p class="by">${esc(row.text)}</p></button>`;
-      }).join("") : `<p class="empty">아직 올린 번역이 없어요.</p>`}
     </div></div>`;
   }
 
@@ -2615,6 +2893,7 @@
     if (route.name === "columns") return viewColumns();
     if (route.name === "newcolumn") return viewNewColumn();
     if (route.name === "column") return viewColumn(route);
+    if (route.name === "profile") return viewProfile(route);
     if (route.name === "me") return viewMe();
     if (route.name === "alerts") return viewAlerts();
     if (route.name === "check") return viewCheck();
@@ -2637,16 +2916,26 @@
     return items.map(([name, hash, label, glyph]) => `<button type="button" class="${name === "talk" ? "tab-talk " : ""}${current === name ? "on" : ""}" data-go="${hash}" ${current === name ? 'aria-current="page"' : ""}>${icon(glyph)}<span>${label}</span></button>`).join("");
   }
 
+  function levelUpDialog(level) {
+    return `<div class="backdrop levelup-backdrop"></div><section class="modal levelup-modal" role="dialog" aria-modal="true" aria-labelledby="levelup-title" aria-describedby="levelup-description">
+      <div class="levelup-emblem" aria-hidden="true">${icon("book")}<span>✦</span></div>
+      <p class="levelup-kicker">7 DAYS IN A ROW</p>
+      <h2 id="levelup-title">연속 7일 출석<br>레벨업!</h2>
+      <div class="levelup-badge">Lv. ${esc(level)}</div>
+      <p id="levelup-description">매일 쌓아 온 독서 습관이<br>한 단계 더 자랐어요.</p>
+      <button type="button" class="btn block" data-action="close" id="levelup-confirm">확인</button>
+    </section>`;
+  }
+
   function overlayHtml() {
     if (!user.ready) {
       return `<div class="backdrop"></div><form class="modal" id="welcomeForm">
-        <div class="kicker">클래식 살롱</div>
         <h2>원서로 대화가 시작되는 곳</h2>
-        <p>저작권이 끝난 영어 고전을 읽고, 단어를 누르고, 문장을 번역한 뒤 다른 독자와 토론해요.</p>
-        <div class="field"><label for="welcome-name">살롱에서 쓸 이름</label><input id="welcome-name" maxlength="12" placeholder="예: 하늘" required></div>
-        <button class="btn block" type="submit">들어가기</button>
+        <div class="field"><label for="welcome-name">어떤 닉네임을 사용하시겠어요?</label><input id="welcome-name" maxlength="12" placeholder="예: 하늘" required></div>
+        <button class="btn block" type="submit">저장하기</button>
       </form>`;
     }
+    if (state.sheet?.type === "levelup") return levelUpDialog(state.sheet.level);
     let html = "";
     if (state.panel === "menu") {
       html += `<aside class="drawer" aria-label="메뉴">
@@ -2665,6 +2954,7 @@
         <p class="blurb">미리 들어 있는 독자의 말과 번역, 칼럼 댓글은 체험용 예시예요. 내가 남긴 번역, 토론, 칼럼은 이 브라우저에만 저장되고 서버로 전송되지 않습니다.</p>
         <button type="button" class="btn block" data-action="close">알겠어요</button>`);
     }
+    if (state.sheet?.type === "nickname") html += sheetWrap(`<h3 id="nickname-title">닉네임 변경</h3><form id="nickForm" class="field nickname-form"><label for="nick">새 닉네임</label><input id="nick" maxlength="12" value="${esc(user.nickname)}" autocomplete="nickname" required><div class="nickname-actions"><button type="button" class="btn ghost" data-action="close">취소</button><button class="btn" type="submit">저장하기</button></div></form>`);
     if (state.sheet?.type === "dict") html += dictSheet(state.sheet);
     return html;
   }
@@ -2720,19 +3010,22 @@
 
   function dictSheet(sheet) {
     const found = findPassage(sheet.sid);
-    const sentence = found ? plain(found.passage.text) : "";
+    const sentence = sheet.sentence || (found ? plain(found.passage.text) : "");
     const local = localDefine(sheet.word, sentence);
     const body = local
       ? `<p class="pos">${esc(local.pos)}</p><p class="def">${esc(local.ko)}</p>`
       : `<p class="def">이 문장에서는 따로 풀지 않는 단어예요.</p>`;
     const sample = sentence ? `<p class="sample" lang="en">${markWord(sentence, sheet.word)}</p>` : "";
+    const wordId = savedWordKey(sheet.word, sheet.bookId || found?.book.id);
+    const alreadySaved = (user.savedWords || []).some((word) => word.id === wordId);
     return sheetWrap(`<div class="grab"></div><h3>${esc(sheet.word)}</h3>${body}
       <div class="dict-ko">${koreanBlock(sheet)}</div>
       ${sample}
-      <div class="cta-row">
+      <button type="button" class="btn block dictionary-save" data-action="word-save" ${alreadySaved ? "disabled" : ""}>${alreadySaved ? "저장한 단어" : "단어 저장"}</button>
+      ${found ? `<div class="cta-row">
         <button type="button" class="btn small" data-action="translate" data-sid="${sheet.sid}">이 문장 번역</button>
         <button type="button" class="btn ghost small" data-action="ask-word" data-word="${esc(sheet.word)}" data-sid="${sheet.sid}">토론에 물어보기</button>
-      </div>`);
+      </div>` : ""}`);
   }
 
   function markWord(sentence, word) {
@@ -2757,7 +3050,7 @@
     if (route.name === "alerts") user.notifs.forEach((row) => { row.read = true; });
     applyTheme();
     document.documentElement.style.setProperty("--read-size", user.fontSize + "px");
-    if (route.name === "home" || route.name === "library" || route.name === "gutenberg" || route.name === "talk" || route.name === "newcolumn" || route.name === "newclub") prepareGutendex();
+    if (route.name === "home" || route.name === "library" || route.name === "gutenberg" || route.name === "thread" || route.name === "talk" || route.name === "newcolumn" || route.name === "newclub") prepareGutendex();
     if (route.read) {
       const reading = gutendexBook(route.id);
       if (reading) prepareBookText(reading);
@@ -2767,6 +3060,8 @@
     const typingCaret = typingSearch ? document.activeElement.selectionStart : null;
     phone.dataset.page = route.name;
     screen.innerHTML = view(route);
+    if (route.name === "words") filterVocabulary();
+    if (route.name === "columns") filterColumns();
     if (typingSearch) {
       const input = document.getElementById(typingId);
       if (input) {
@@ -2782,6 +3077,17 @@
       ? overlay.querySelector(".drawer")
       : null;
     overlay.innerHTML = overlayHtml();
+    const levelupConfirm = document.getElementById("levelup-confirm");
+    if (levelupConfirm) {
+      screen.inert = true;
+      tabbar.inert = true;
+      requestAnimationFrame(() => levelupConfirm.focus());
+    } else {
+      const wasLevelup = screen.inert;
+      screen.inert = false;
+      tabbar.inert = false;
+      if (wasLevelup) requestAnimationFrame(() => document.querySelector(".attendance-submit")?.focus());
+    }
     if (closingDrawer) overlay.appendChild(closingDrawer);
     const drawer = overlay.querySelector(".drawer");
     const sc2 = document.querySelector(".scroll");
@@ -2791,7 +3097,7 @@
     }
     state.scroll = "";
     lastKey = key;
-    const titles = { home: "홈", library: "서재", talk: "토론", columns: "칼럼", newcolumn: "칼럼 쓰기", club: "북클럽", newclub: "새 북클럽", me: "나의 살롱", alerts: "알림", check: "출석체크", quest: "퀘스트", words: "단어학습", challenge: "번역도전", column: "칼럼", gutenberg: "원서" };
+    const titles = { home: "홈", library: "서재", talk: "토론", columns: "칼럼", newcolumn: "칼럼 쓰기", club: "북클럽", newclub: "새 북클럽", me: "나의 살롱", alerts: "알림", thread: "공개 토론", profile: "독자 프로필", check: "출석체크", quest: "퀘스트", words: "단어학습", challenge: "인용문장", column: "칼럼", gutenberg: "원서" };
     document.title = `${titles[route.name] || "읽기"} · 클래식 살롱`;
     if (state.panel === "menu" && drawer) {
       menuCloseToken += 1;
@@ -2824,7 +3130,7 @@
     save();
     mountBanner();
     mountColumn();
-    if (route.name === "home" || route.name === "library" || route.name === "gutenberg" || route.name === "talk" || route.name === "newclub") fetchGutendex();
+    if (route.name === "home" || route.name === "library" || route.name === "gutenberg" || route.name === "thread" || route.name === "talk" || route.name === "newclub") fetchGutendex();
     if (route.name === "library") fetchGutendexSearch();
     if (route.read) fetchBookText();
     mountLeaves();
@@ -2836,6 +3142,8 @@
     state.sheet.koStatus = result.error ? "error" : "ready";
     state.sheet.koWords = result.ko || [];
     state.sheet.sourceUrl = result.sourceUrl || "";
+    const savedWord = (user.savedWords || []).find((entry) => entry.id === savedWordKey(word, state.sheet.bookId));
+    if (savedWord && result.ko?.length) { savedWord.meaning = result.ko.join(" · "); save(); }
     state.scroll = "keep";
     render();
   }
@@ -2866,10 +3174,9 @@
     }
   }
 
-  function openDict(word, sid) {
+  function openDict(word, sid, context = {}) {
     const found = findPassage(sid);
-    const sentence = found ? plain(found.passage.text) : "";
-    if (!localDefine(word, sentence)) return;
+    const sentence = context.sentence || (found ? plain(found.passage.text) : "");
     const token = ++dictToken;
     const key = word.toLowerCase();
     const cached = dictCache.get(key);
@@ -2877,6 +3184,8 @@
       type: "dict",
       word,
       sid,
+      sentence,
+      bookId: context.bookId || found?.book.id || "",
       koStatus: cached ? "ready" : "loading",
       koWords: cached?.ko || [],
       sourceUrl: cached?.sourceUrl || ""
@@ -2909,7 +3218,7 @@
       user.notifs.unshift({
         id: uid(),
         text: `${person(author).name} 님이 답을 남겼어요.`,
-        href: clubRoom ? `#/club/${roomId.slice(5)}` : (gutenbergId ? `#/gutenberg/${gutenbergId}` : `#/talk/${bookId}`),
+        href: clubRoom ? `#/club/${roomId.slice(5)}` : (gutenbergId ? `#/talk/${gutenbergId}` : `#/talk/${bookId}`),
         ts: Date.now(),
         read: parse().name === (clubRoom ? "club" : "thread")
       });
@@ -2933,9 +3242,12 @@
   }
 
   function onClick(event) {
+    if (Date.now() < quoteSwipeClickUntil && event.target.closest(".quote-swipe")) { event.preventDefault(); return; }
     if (swallowClick) {
       swallowClick = false;
-      return;
+      // Some browsers do not emit a click after a captured drag. Suppress
+      // only the reader's trailing click, never the next toolbar action.
+      if (event.target === phone || event.target.closest(".leaf-frame")) return;
     }
     const ink = event.target.closest(".ink");
     if (ink?.dataset.mark) {
@@ -2965,7 +3277,19 @@
     const btn = event.target.closest("[data-action]");
     if (!btn) return;
     const action = btn.dataset.action;
-    if (action === "menu") {
+    if (action === "calendar-month") {
+      const [year, month] = (state.questMonth || dateKey(new Date()).slice(0, 7)).split("-").map(Number);
+      const date = new Date(year, month - 1 + Number(btn.dataset.dir), 1);
+      state.questMonth = dateKey(date).slice(0, 7);
+      state.questDate = dateKey(date);
+      render();
+    }
+    else if (action === "calendar-day") {
+      state.questDate = btn.dataset.date;
+      state.scroll = "keep";
+      render();
+    }
+    else if (action === "menu") {
       state.panel = state.panel === "menu" ? null : "menu";
       state.scroll = "keep";
       render();
@@ -2987,12 +3311,12 @@
       requestAnimationFrame(() => document.getElementById("tr")?.focus());
     }
     else if (action === "check-in") {
-      if (!Array.isArray(user.attendance)) user.attendance = [];
-      const key = dateKey(new Date());
-      if (!user.attendance.includes(key)) user.attendance.push(key);
+      const result = checkIn();
+      if (!result) return;
+      if (result.leveledUp) state.sheet = { type: "levelup", level: result.level };
       state.scroll = "keep";
-      save();
       render();
+      if (!result.leveledUp) toast("오늘 출석했어요.");
     }
     else if (action === "about") { state.panel = null; state.sheet = { type: "about" }; state.scroll = "keep"; render(); }
     else if (action === "back") history.length > 1 ? history.back() : go("#/");
@@ -3008,6 +3332,49 @@
     } else if (action === "talk-clubs") {
       state.talkScope = "club";
       go("#/talk");
+    }
+    else if (action === "mark-word") {
+      const mark = findMark(btn.closest(".ink-pop")?.dataset.mark);
+      if (mark) openDict(mark.quote.trim(), "", { bookId: state.readerBook, sentence: mark.quote });
+    }
+    else if (action === "profile") {
+      state.profileBack = location.hash || "#/talk";
+      go(`#/profile/${encodeURIComponent(btn.dataset.id)}`);
+    }
+    else if (action === "nickname-edit") {
+      state.sheet = { type: "nickname" };
+      state.scroll = "keep";
+      render();
+      document.getElementById("nick")?.focus();
+      document.getElementById("nick")?.select();
+    }
+    else if (action === "column-search") {
+      state.columnSearchOpen = !state.columnSearchOpen;
+      if (!state.columnSearchOpen) state.columnQuery = "";
+      state.scroll = "keep";
+      render();
+      if (state.columnSearchOpen) document.getElementById("column-search")?.focus();
+    }
+    else if (action === "column-like") {
+      if (!user.columnLikes) user.columnLikes = {};
+      user.columnLikes[btn.dataset.id] = !user.columnLikes[btn.dataset.id];
+      save();
+      state.scroll = "keep";
+      render();
+    }
+    else if (action === "quote-delete") deleteQuote(btn.dataset.bookId, btn.dataset.id);
+    else if (action === "word-save") saveDictionaryWord();
+    else if (action === "word-filter") { state.wordFilter = btn.dataset.value; state.scroll = "keep"; render(); }
+    else if (action === "word-status") {
+      const word = user.savedWords?.find((entry) => entry.id === btn.dataset.id);
+      if (!word) return;
+      const statuses = ["study", "mastered", "difficult"];
+      word.status = statuses[(statuses.indexOf(word.status || "study") + 1) % statuses.length];
+      save(); state.scroll = "keep"; render();
+    }
+    else if (action === "saved-word-open") {
+      const word = user.savedWords?.find((entry) => entry.id === btn.dataset.id);
+      if (word) openDict(word.word, word.sid, { bookId: word.bookId, sentence: word.sentence });
     }
     else if (action === "define") openDict(btn.dataset.word, btn.dataset.sid);
     else if (action === "gutendex-retry") {
@@ -3127,7 +3494,7 @@
       else toast(text);
     } else if (action === "leave") {
       const id = btn.dataset.id;
-      if (state.leaving !== id) { state.leaving = id; state.scroll = "keep"; render(); return; }
+      if (state.leaving !== id) { state.leaving = id; state.scroll = "keep"; render(); toast("한 번 더 누르면 클럽에서 나가요."); return; }
       user.memberships = user.memberships.filter((item) => item !== id);
       user.clubs = user.clubs.filter((item) => item.id !== id);
       state.leaving = null;
@@ -3171,8 +3538,10 @@
     }
     if (form.id === "nickForm") {
       const name = form.querySelector("input").value.trim();
-      if (!name) return;
+      if (!name) { toast("닉네임을 입력해 주세요."); return; }
       user.nickname = name.slice(0, 12);
+      state.sheet = null;
+      state.scroll = "keep";
       save();
       toast("이름을 바꿨어요.");
       render();
@@ -3253,6 +3622,9 @@
   }
 
   function onInput(event) {
+    if (event.target.id === "column-search") { state.columnQuery = event.target.value; filterColumns(); return; }
+    if (event.target.id === "word-search") { state.wordQuery = event.target.value; filterVocabulary(); return; }
+    if (event.target.id === "word-book") { state.wordBook = event.target.value; filterVocabulary(); return; }
     if (event.target.id === "talkq") {
       state.talkQuery = event.target.value;
       const q = foldTalk(state.talkQuery);
@@ -3302,11 +3674,28 @@
   phone.addEventListener("click", onClick);
   phone.addEventListener("submit", onSubmit);
   phone.addEventListener("input", onInput);
+  phone.addEventListener("pointerdown", onQuoteDown);
+  phone.addEventListener("pointermove", onQuoteMove, { passive: false });
+  phone.addEventListener("pointerup", onQuoteEnd);
+  phone.addEventListener("pointercancel", onQuoteEnd);
   phone.addEventListener("pointerdown", onInkDown);
   phone.addEventListener("pointermove", onInkMove, { passive: false });
   phone.addEventListener("pointerup", onInkUp);
   phone.addEventListener("pointercancel", cancelInk);
   phone.addEventListener("keydown", (event) => {
+    if (state.sheet?.type === "levelup" && event.key === "Tab") {
+      event.preventDefault();
+      document.getElementById("levelup-confirm")?.focus();
+      return;
+    }
+    const quoteRow = event.target.closest(".quote-swipe");
+    if (quoteRow && ["ArrowLeft", "ArrowRight", "Escape"].includes(event.key)) {
+      event.preventDefault();
+      quoteRow.classList.toggle("is-open", event.key === "ArrowLeft");
+      if (event.key === "ArrowLeft") quoteRow.querySelector(".quote-delete").focus();
+      else quoteRow.focus();
+      return;
+    }
     if (event.key === "Escape") {
       const pop = document.querySelector(".ink-pop");
       if (pop && !pop.hidden) { hideInkPop(); return; }
