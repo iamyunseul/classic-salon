@@ -16,7 +16,7 @@ cd classic-salon
 python3 server.py
 ```
 
-브라우저에서 <http://127.0.0.1:8765/>로 접속하세요.
+브라우저에서 https://classicsalonforbetterworld.netlify.app로 접속하세요.
 `index.html`을 직접 열면 책 목록과 원문 불러오기가 동작하지 않습니다.
 
 자세한 기능과 테스트 방법은 [앱 사용 안내](classic-salon/README.md)를 참고하세요.
